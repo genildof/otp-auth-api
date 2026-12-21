@@ -1,56 +1,70 @@
-from fastapi import FastAPI, HTTPException, Depends, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pyotp import TOTP  # Importação correta
-import os
 import base64
+import binascii
+import os
+import secrets
 import time
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel
+from pyotp import TOTP
+
+
+API_TOKEN = os.environ.get("API_TOKEN", "")
+if not API_TOKEN or not API_TOKEN.isascii() or any(char.isspace() for char in API_TOKEN):
+    raise RuntimeError("Configure API_TOKEN com um token ASCII sem espaços.")
 
 app = FastAPI(
     title="TOTP Generator API",
-    description="API para gerar códigos TOTP para autenticação MFA",
-    version="1.0.0"
+    description="API legada para uso com dados de teste.",
+    version="1.0.0",
 )
+security = HTTPBearer(auto_error=False)
 
-security = HTTPBearer()
-API_TOKEN = os.getenv("API_TOKEN", "M5SW42LMMRXWMZLSOJSWS4TB")
 
-def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    if credentials.credentials != API_TOKEN:
+class TOTPResponse(BaseModel):
+    code: str
+    timestamp: int
+
+
+def verify_token(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> None:
+    if credentials is None or not secrets.compare_digest(
+        credentials.credentials.encode("utf-8"), API_TOKEN.encode("ascii")
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token inválido",
+            detail="Token ausente ou inválido",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return True
 
-@app.get("/totp", response_model=dict)
-async def generate_totp(secret: str, authenticated: bool = Depends(verify_token)):
-    """
-    Gera um código TOTP baseado no segredo fornecido.
 
-    Args:
-        secret (str): Segredo Base32 do TOTP (ex.: obtido do Microsoft Authenticator).
+@app.get(
+    "/totp",
+    dependencies=[Depends(verify_token)],
+    responses={
+        400: {"description": "Segredo Base32 inválido"},
+        401: {"description": "Token ausente ou inválido"},
+    },
+)
+async def generate_totp(secret: str, response: Response) -> TOTPResponse:
+    if len(secret) < 16:
+        raise HTTPException(status_code=400, detail="Segredo Base32 inválido")
 
-    Returns:
-        dict: {"code": "xxxxxx", "timestamp": <unix_timestamp>}
-    """
-    if not secret or len(secret) < 16:
-        raise HTTPException(status_code=400, detail="Segredo Base32 inválido: muito curto ou vazio")
+    secret_clean = secret.replace("=", "")
     try:
-        secret_clean = secret.replace("=", "")
         base64.b32decode(secret_clean, casefold=True)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Segredo Base32 inválido: deve ser Base32")
-
-    try:
-        totp = TOTP(secret_clean, interval=30, digits=6, digest="sha1")  # Chama TOTP diretamente
+        totp = TOTP(secret_clean, interval=30, digits=6, digest="sha1")
         code = totp.now()
-        timestamp = int(time.time())
-        print(f"Gerado TOTP: {code} para segredo {secret_clean} em {timestamp}")
-        return {"code": code, "timestamp": timestamp}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Erro ao gerar TOTP: {str(e)}")
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail="Segredo Base32 inválido") from None
+
+    response.headers["Cache-Control"] = "no-store"
+    return TOTPResponse(code=code, timestamp=int(time.time()))
+
 
 @app.get("/health")
-async def health_check():
+async def health_check() -> dict[str, str]:
     return {"status": "ok"}

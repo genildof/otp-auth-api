@@ -1,142 +1,44 @@
 # TOTP Generator API
 
-## Visão Geral
-
-Esta API fornece endpoints para gerar códigos TOTP (Time-based One-Time Password) para autenticação de múltiplos fatores (MFA), utilizando FastAPI.
-
-## Índice
-
-- [Instalação](#instalação)
-- [Configuração](#configuração)
-- [Uso](#uso)
-- [Endpoints](#endpoints)
-- [Autenticação](#autenticação)
-- [Exemplos](#exemplos)
-- [Desenvolvimento](#desenvolvimento)
-- [Estrutura do Projeto](#estrutura-do-projeto)
-- [Docker](#docker)
-
-## Instalação
-
-```bash
-# Clone o repositório
-git clone https://github.com/usuario/totp-generator-api.git
-
-# Entre no diretório
-cd totp-generator-api
-
-# Instale as dependências
-pip install -r requirements.txt
-```
+Serviço FastAPI legado para uso com dados de teste. Segredos de contas reais, inclusive de contas corporativas do Microsoft 365, não devem ser enviados ao serviço. O acesso a caixas do Outlook deve usar uma integração autorizada pelo TI com o [Microsoft Graph](https://learn.microsoft.com/graph/auth/auth-concepts).
 
 ## Configuração
 
-Configure a variável de ambiente para o token de API:
+O serviço exige a variável de ambiente `API_TOKEN` com um token ASCII sem espaços. A inicialização falha se a variável estiver ausente, vazia ou inválida. Configure um valor novo no gerenciador de segredos do ambiente, como o painel do Easypanel.
+
+Use Python 3.12. Para desenvolvimento local, com `API_TOKEN` já carregado no ambiente:
 
 ```bash
-# Linux/MacOS
-export API_TOKEN="seu-token-secreto-aqui"
-
-# Windows (PowerShell)
-$env:API_TOKEN="seu-token-secreto-aqui"
+python -m pip install -r requirements.txt
+python -m uvicorn main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-Ou configure-a no ambiente Easypanel se estiver utilizando essa plataforma.
-
-## Uso
-
-Para iniciar o servidor localmente:
+Para executar a imagem localmente, com a variável já disponível no shell:
 
 ```bash
-uvicorn main:app --reload
+docker build -t otp-auth-api .
+docker run --rm -p 127.0.0.1:8000:8000 --env API_TOKEN otp-auth-api
 ```
 
-O servidor estará disponível em `http://localhost:8000`.
+## Contrato HTTP
 
-A documentação automática da API estará disponível em:
-- Swagger UI: `http://localhost:8000/docs`
-- ReDoc: `http://localhost:8000/redoc`
+| Método e rota | Autenticação | Resposta de sucesso |
+| --- | --- | --- |
+| `GET /health` | Nenhuma | `200` com `{"status":"ok"}`. Verifica se o processo responde. |
+| `GET /totp` | Bearer | `200` com `code` como string de seis dígitos e `timestamp` como inteiro em segundos Unix. A resposta inclui `Cache-Control: no-store`. |
 
-## Endpoints
+A rota legada `/totp` recebe `secret` como parâmetro obrigatório da URL. Use somente dados sintéticos.
 
-| Método | Endpoint | Descrição | Autenticação |
-|--------|----------|-----------|--------------|
-| GET | `/totp` | Gera um código TOTP de 6 dígitos | Requerida |
-| GET | `/health` | Verifica se a API está ativa | Não requerida |
+| HTTP | Condição em `/totp` |
+| --- | --- |
+| `400` | Segredo rejeitado pela validação Base32. |
+| `401` | Bearer ausente, inválido ou diferente de `API_TOKEN`. Inclui `WWW-Authenticate: Bearer`. |
+| `422` | Parâmetro obrigatório ausente após a autenticação. |
 
-## Autenticação
+O esquema OpenAPI está em `/openapi.json`, com Swagger UI em `/docs` e ReDoc em `/redoc`. Essas rotas de documentação são públicas no processo FastAPI. Restrinja o acesso ao ambiente de teste no proxy se houver exposição pela rede.
 
-A API utiliza autenticação Bearer Token. Para acessar endpoints protegidos, inclua o token no cabeçalho `Authorization`:
+## Antes de publicar
 
-```
-Authorization: Bearer seu-token-secreto-aqui
-```
-
-O token deve corresponder ao valor definido na variável de ambiente `API_TOKEN`.
-
-## Exemplos
-
-### Gerar um código TOTP
-
-```bash
-curl -X GET "http://localhost:8000/totp?secret=JBSWY3DPEHPK3PXP" \
-  -H "Authorization: Bearer seu-token-secreto-aqui"
-```
-
-Resposta:
-```json
-{
-  "code": "123456"
-}
-```
-
-### Verificar status da API
-
-```bash
-curl -X GET "http://localhost:8000/health"
-```
-
-Resposta:
-```json
-{
-  "status": "ok"
-}
-```
-
-## Desenvolvimento
-
-### Dependências
-
-As principais dependências do projeto são:
-
-```
-fastapi==0.115.0
-uvicorn==0.30.6
-pyotp==2.9.0
-```
-
-## Estrutura do Projeto
-
-```
-.
-├── main.py              # Código principal da API
-├── requirements.txt     # Dependências do projeto
-├── Dockerfile           # Configuração do Docker
-└── README.md            # Este arquivo
-```
-
-## Docker
-
-### Construir a imagem
-
-```bash
-docker build -t totp-generator-api .
-```
-
-### Executar o contêiner
-
-```bash
-docker run -p 8000:8000 -e API_TOKEN="seu-token-secreto-aqui" totp-generator-api
-```
-
-Isso iniciará a API no endereço `http://localhost:8000`.
+1. Substitua, em todos os consumidores e ambientes, qualquer token que já tenha aparecido no Git. A remoção dos valores dos arquivos atuais não revoga tokens nem os remove de commits anteriores.
+2. Mantenha os logs de acesso do Uvicorn desativados. No proxy, no balanceador e na observabilidade, omita a query string e o cabeçalho `Authorization`. A rota legada deve ficar em uma rede de teste restrita.
+3. Se uma conta corporativa já tiver usado o serviço, envolva o TI para avaliar os logs históricos, invalidar o método de MFA possivelmente exposto e orientar o recadastro.
